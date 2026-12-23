@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="az">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mahnı sifarişi</title>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Noto+Sans:wght@600;700;800&display=swap');
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#000;color:#fff;font-family:'Noto Sans',sans-serif;min-height:100vh;display:grid;place-items:center;overflow:hidden}
+#stage{position:relative;width:min(100vw,177.78vh);aspect-ratio:16/9;container-type:size;text-shadow:0 2px 6px #0009;
+ background:linear-gradient(#3b74b8,#4a83c2 48%,#1d3f6e 66%,#0d2344) center/cover}
+.a{position:absolute}
+small{display:block;color:#ffe2b0;font-weight:700;font-size:1.7cqw;letter-spacing:.2em}
+#now{left:4%;top:6%;width:50%}
+#title{font-size:3.6cqw;font-weight:800;line-height:1.2;margin:1cqw 0;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+#artist{font-size:2.7cqw;font-weight:700}
+#queue{left:59%;top:7%;width:37%;font-size:2cqw;font-weight:700}
+#queue h2{color:#ffe2b0;font-size:2.6cqw;margin-bottom:1.5cqw}
+#queue div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-bottom:.8cqw}
+#timer{right:1.5%;top:2%;background:#10203acc;border-radius:1cqw;padding:.5cqw 1cqw;font-size:1.4cqw}
+#who{left:4%;bottom:4%;display:flex;gap:2cqw;align-items:center}
+#avatar{width:16cqw;height:16cqw;border-radius:50%;border:.35cqw solid #ffb877;background:#27456f center/cover}
+#name{font-size:3.8cqw;font-weight:800;max-width:36cqw;word-break:break-all;line-height:1.2}
+#hint{right:4%;bottom:4%;font-size:2.2cqw;font-weight:700}
+#hint b{color:#ffc875;font-size:2.8cqw}
+/* YouTube pleyeri görünməlidir, ona görə kiçik pəncərədə saxlanılır */
+#box{right:4%;bottom:15%;width:22cqw;height:12.4cqw;min-width:200px;min-height:200px}
+#box iframe{width:100%;height:100%}
+#setup{position:fixed;inset:0;background:#0b1a33f2;display:grid;place-content:center;gap:10px;padding:20px;z-index:5;width:100%}
+#setup input,#setup button{width:min(90vw,420px);padding:12px;font:inherit;border-radius:8px;border:0}
+#setup button{background:#ffc875;cursor:pointer}
+#status{max-width:420px;font-size:14px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main id="stage">
+ <section class="a" id="now"><small>İNDİ SƏSLƏNİR</small><div id="title">Sifariş gözlənilir</div><div id="artist"></div></section>
+ <section class="a" id="queue"><h2>Mahnı sırası</h2><div id="list">Sıra boşdur</div></section>
+ <div class="a" id="timer">Yenilənməyə: <span id="count">--</span></div>
+ <section class="a" id="who" hidden><div id="avatar"></div><div><small>SİFARİŞ VERƏN</small><div id="name"></div></div></section>
+ <div class="a" id="box"><div id="player"></div></div>
+ <div class="a" id="hint"><b>!sr</b> mahnı adı yazaraq sifariş verin</div>
+</main>
+<form id="setup">
+ <input id="key" type="password" placeholder="YouTube Data API açarı" required>
+ <input id="channel" placeholder="Kanal ID (UC...)" required>
+ <input id="video" placeholder="Yayın video ID (istəyə görə)">
+ <button>Yayını tap və başla</button>
+ <div id="status"></div>
+</form>
+<script src="https://www.youtube.com/iframe_api"></script>
+<script>
+const $=id=>document.getElementById(id);
+const q=new URLSearchParams(location.search);
+let key,chat,page='',player,ready=false,busy=false,queue=[],wait=0;
+const started=Date.now();
+if(q.get('bg'))$('stage').style.backgroundImage=`url("${encodeURI(q.get('bg'))}")`;
+
+async function api(path,params){
+  const r=await fetch(`https://www.googleapis.com/youtube/v3/${path}?`+new URLSearchParams({...params,key}));
+  const d=await r.json();
+  if(d.error)throw new Error(d.error.message.replace(/<[^>]+>/g,''));
+  return d;
+}
+
+async function findChat(channel,video){
+  let ids=video;
+  if(!ids){
+    const d=await api('playlistItems',{part:'contentDetails',playlistId:'UU'+channel.slice(2),maxResults:20});
+    ids=d.items.map(i=>i.contentDetails.videoId).join(',');
+  }
+  const v=await api('videos',{part:'liveStreamingDetails',id:ids});
+  const live=v.items.find(i=>i.liveStreamingDetails?.activeLiveChatId);
+  if(!live)throw new Error('Aktiv yayın tapılmadı. Yayın video ID-sini yazın.');
+  return live.liveStreamingDetails.activeLiveChatId;
+}
+
+async function poll(){
+  let delay=10000;
+  try{
+    const d=await api('liveChat/messages',{liveChatId:chat,part:'snippet,authorDetails',...(page&&{pageToken:page})});
+    page=d.nextPageToken;
+    delay=Math.max(d.pollingIntervalMillis,delay);
+    for(const m of d.items){
+      const text=m.snippet.displayMessage||'';
+      const match=text.match(/^!sr\s+(.{2,100})/i);
+      if(match&&Date.parse(m.snippet.publishedAt)>=started)await add(match[1],m.authorDetails);
+    }
+  }catch(e){console.error(e);delay=30000}
+  wait=Math.round(delay/1000);
+  setTimeout(poll,delay);
+}
+
+async function add(text,author){
+  if(queue.length>=10)return;
+  try{
+    const d=await api('search',{part:'snippet',q:text,type:'video',videoEmbeddable:'true',safeSearch:'strict',maxResults:1});
+    const s=d.items[0];
+    if(!s)return;
+    const decode=t=>new DOMParser().parseFromString(t,'text/html').body.textContent;
+    queue.push({id:s.id.videoId,title:decode(s.snippet.title),artist:decode(s.snippet.channelTitle),
+      name:author.displayName,img:author.profileImageUrl});
+    next();
+  }catch(e){console.error(e)}
+}
+
+function next(){
+  if(ready&&!busy&&queue.length){
+    const s=queue.shift();
+    busy=true;
+    $('title').textContent=s.title;
+    $('artist').textContent=s.artist;
+    $('name').textContent=s.name;
+    $('avatar').style.backgroundImage=`url("${s.img}")`;
+    $('who').hidden=false;
+    player.loadVideoById(s.id);
+  }
+  render();
+}
+
+function render(){
+  $('list').replaceChildren(...(queue.length?queue.slice(0,5):[null]).map((s,i)=>{
+    const el=document.createElement('div');
+    el.textContent=s?`${i+1}. ${s.title}`:'Sıra boşdur';
+    return el;
+  }));
+}
+
+function done(){busy=false;next()}
+
+window.onYouTubeIframeAPIReady=()=>{
+  player=new YT.Player('player',{events:{
+    onReady:()=>{ready=true;next()},
+    onStateChange:e=>{if(e.data===YT.PlayerState.ENDED)done()},
+    onError:done
+  }});
+};
+
+async function start(){
+  key=$('key').value.trim();
+  $('status').textContent='Yayın axtarılır...';
+  try{
+    chat=await findChat($('channel').value.trim(),$('video').value.trim());
+    $('setup').hidden=true;
+    poll();
+  }catch(e){$('status').textContent=e.message}
+}
+$('setup').onsubmit=e=>{e.preventDefault();start()};
+setInterval(()=>{if(wait>0)wait--;$('count').textContent='00:00:'+String(wait).padStart(2,'0')},1000);
+
+// OBS üçün: ?key=...&channel=UC...
+for(const f of ['key','channel','video'])$(f).value=q.get(f)||'';
+if(q.get('key')&&q.get('channel'))start();
+</script>
+</body>
+</html>
